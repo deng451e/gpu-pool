@@ -267,8 +267,14 @@ def follow(
             stderr=subprocess.PIPE,
             text=True,
         )
-        stream.stdin.write(loop + "\n")
-        stream.stdin.close()
+        # ssh can exit before reading the loop (e.g. "Network is unreachable"
+        # while the network changes); its stderr is read below and the host
+        # retried, so a broken pipe here must not end this thread.
+        try:
+            stream.stdin.write(loop + "\n")
+            stream.stdin.close()
+        except BrokenPipeError:
+            pass
         block: list[str] = []
         last_stat = ""
         counters = Counters()
