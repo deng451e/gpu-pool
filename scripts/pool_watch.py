@@ -283,6 +283,8 @@ def follow(
             elif line == END and {STAT, DCGM, DISK} <= set(block):
                 # One unparsable report must not end the reader: the remote
                 # loop would then block on a full pipe and the host freeze.
+                if not last_stat:
+                    logger.info("%s: connected", alias)
                 try:
                     last_stat, counters = _publish(
                         alias, args, block, last_stat, counters, activity, reports
@@ -298,9 +300,11 @@ def follow(
             return
         reason = stream.stderr.read().strip().splitlines()
         stream.wait()
-        reports[alias] = Report(
-            Host(alias, error=reason[-1] if reason else "connection closed")
-        )
+        error = reason[-1] if reason else "connection closed"
+        # A timestamped line per failed attempt shows afterwards whether a host
+        # was briefly down or every reconnect kept failing.
+        logger.info("%s: %s", alias, error)
+        reports[alias] = Report(Host(alias, error=error))
         stop.wait(RECONNECT_SECONDS)
 
 

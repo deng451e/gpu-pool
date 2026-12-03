@@ -34,9 +34,35 @@ exec python3 "$server" "$@"
 WRAPPER
 chmod +x "$bin/dashboard"
 
+# The server runs as a launchd agent, not as a child of the Desktop app: ssh
+# started under the app could stay "Network is unreachable" after a network
+# change while the same ssh from Terminal connected. A login shell gives ssh the
+# terminal's PATH, agent and proxy tools. No KeepAlive, so `dashboard stop` ends it.
+agent_id=local.gpu-pool.dashboard
+agent="$HOME/Library/LaunchAgents/$agent_id.plist"
+mkdir -p "$(dirname "$agent")"
+cat > "$agent" <<AGENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$agent_id</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string><string>-lic</string>
+    <string>exec "$bin/dashboard" --no-browser --port 8765</string>
+  </array>
+  <key>StandardOutPath</key><string>$dest/dashboard.log</string>
+  <key>StandardErrorPath</key><string>$dest/dashboard.log</string>
+</dict>
+</plist>
+AGENT
+# Reload so a changed plist takes effect; bootout also stops a running server.
+launchctl bootout "gui/$(id -u)/$agent_id" 2> /dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$agent"
+
 # Desktop app: a bundle whose executable is a shell script. It starts the
-# server through a login shell so ssh sees the same PATH, agent and proxy
-# tools as the terminal, then opens the page; a second launch only reopens it.
+# agent, then opens the page; a second launch only reopens it.
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -62,7 +88,7 @@ url="http://127.0.0.1:$port/"
 log="$HOME/.gpu-pool/dashboard.log"
 up() { curl -s -o /dev/null --max-time 1 "$url"; }
 if ! up; then
-  nohup /bin/zsh -lic "exec dashboard --no-browser --port $port" > "$log" 2>&1 < /dev/null &
+  launchctl kickstart "gui/$(id -u)/local.gpu-pool.dashboard"
   for _ in $(seq 40); do up && break; sleep 0.25; done
 fi
 if up; then

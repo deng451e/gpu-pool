@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 import argparse
 import fnmatch
 import json
+import logging
 import shutil
 import sys
 import threading
@@ -452,6 +453,9 @@ def main() -> int:
         "--no-browser", action="store_true", help="do not open the page"
     )
     args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%F %T"
+    )
 
     config, aliases = initial_selection(args)
     if args.list:
