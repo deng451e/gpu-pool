@@ -151,6 +151,9 @@ no authentication: keep it on localhost and reach it from another machine throug
   the default set is the pool hosts minus the aliases or globs in `~/.gpu-pool/hide`. The
   selection API only answers requests addressed to 127.0.0.1/localhost from the page
   itself (Host/Origin checks, JSON-only POST).
+- **Update period**: the header's **Update every** picker (1 s to 1 min) sets how often every
+  host reports; changing it reconnects each host's stream. The choice is saved in
+  `~/.gpu-pool/settings.json`; `--interval` overrides it for one run.
 - **What it shows**: per GPU, memory in use; Busy (`nvidia-smi` utilization, the share of
   time any kernel ran, so one tiny kernel reads 100%); SM and TC, the share of time
   streaming multiprocessors and tensor cores were actually active (DCGM profiling fields

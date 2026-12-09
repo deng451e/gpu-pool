@@ -337,7 +337,7 @@ def render(reports: dict[str, Report], aliases: list[str], interval: float) -> s
             continue
         host = report.host
         if host.error:
-            body += [f"{BOLD}{alias}{RESET}  {RED}unreachable: {host.error}{RESET}", ""]
+            body += [f"{BOLD}{alias}{RESET}  {RED}unavailable: {host.error}{RESET}", ""]
             continue
         if host.hostname in seen:
             continue

@@ -114,12 +114,17 @@
   .legend .swatch.est { background-color: color-mix(in srgb, var(--heat) 50%, var(--track)); }
   .hsq > i { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--fg); opacity: .5; }
   @media (max-width: 560px) { .heat-row > a { width: 100%; } }
-  .head-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
+  .head-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+  .period .short { display: none; }
+  @media (max-width: 520px) { .head-actions { margin-left: 0; } .period .long { display: none; } .period .short { display: inline; } }
   .btn { font: inherit; font-size: 13px; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
   .btn:hover { background: var(--panel); }
   .btn:focus-visible, .srv input:focus-visible { outline: 2px solid var(--heat); outline-offset: 1px; }
   .btn.primary { background: var(--heat); border-color: var(--heat); color: var(--heat-ink); font-weight: 600; }
   .btn.primary:disabled { opacity: .5; cursor: default; }
+  .period { color: var(--muted); font-size: 13px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+  .period select { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; cursor: pointer; }
+  .period select:focus-visible { outline: 2px solid var(--heat); outline-offset: 1px; }
   dialog#srv { width: min(600px, calc(100vw - 32px)); max-height: min(720px, calc(100vh - 48px)); padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--fg); }
   dialog#srv::backdrop { background: rgb(0 0 0 / .6); }
   .srv { display: flex; flex-direction: column; gap: 12px; padding: 18px 18px 16px; max-height: inherit; }
@@ -159,6 +164,12 @@
     <h1>Server Dashboard</h1>
     <span class="status" id="status"><i class="dot"></i><span id="status-text">connecting…</span></span>
     <div class="head-actions">
+      <label class="period"><span class="long">Update every</span><span class="short">Every</span>
+        <select id="period" title="How often every server reports">
+          <option value="1">1 s</option><option value="2">2 s</option><option value="5">5 s</option>
+          <option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option>
+        </select>
+      </label>
       <button type="button" class="btn" id="srv-open">Servers</button>
       <nav class="tabs" aria-label="View">
         <button type="button" data-view="overview" aria-pressed="true">Overview</button>
@@ -411,7 +422,7 @@
     const name = host.alias === 'local' && host.hostname ? host.hostname : host.alias;
     if (host.state === 'connecting' || host.state === 'unreachable') {
       head.append(el('span', 'host-name', name));
-      block.append(el('div', host.state === 'unreachable' ? 'err' : 'meta', host.state === 'unreachable' ? 'unreachable: ' + host.error : 'connecting…'));
+      block.append(el('div', host.state === 'unreachable' ? 'err' : 'meta', host.state === 'unreachable' ? 'unavailable: ' + host.error : 'connecting…'));
       return block;
     }
     const spare = host.gpus.filter((gpu) => gpu.spare).length;
@@ -448,7 +459,7 @@
     link.href = '#host-' + host.alias;
     row.append(link);
     if (!host.gpus) {
-      row.append(el('span', host.state === 'unreachable' ? 'err' : 'meta', host.state === 'unreachable' ? 'unreachable' : 'connecting…'));
+      row.append(el('span', host.state === 'unreachable' ? 'err' : 'meta', host.state === 'unreachable' ? 'unavailable' : 'connecting…'));
       return row;
     }
     const squares = el('div', 'heat-sq');
@@ -480,7 +491,7 @@
     const name = host.alias === 'local' && host.hostname ? host.hostname : host.alias;
     head.append(el('span', 'host-name', name));
     if (host.state === 'connecting' || host.state === 'unreachable') {
-      block.append(el('div', host.state === 'unreachable' ? 'err' : 'meta', host.state === 'unreachable' ? 'unreachable: ' + host.error : 'connecting…'));
+      block.append(el('div', host.state === 'unreachable' ? 'err' : 'meta', host.state === 'unreachable' ? 'unavailable: ' + host.error : 'connecting…'));
       return block;
     }
     const spare = host.gpus.filter((gpu) => gpu.spare).length;
@@ -511,7 +522,7 @@
     head.append(el('span', 'host-name', host.alias === 'local' && host.hostname ? host.hostname : host.alias));
     block.append(head);
     if (host.state === 'connecting' || host.state === 'unreachable') {
-      block.append(el('div', host.state === 'unreachable' ? 'err' : 'meta', host.state === 'unreachable' ? 'unreachable: ' + host.error : 'connecting…'));
+      block.append(el('div', host.state === 'unreachable' ? 'err' : 'meta', host.state === 'unreachable' ? 'unavailable: ' + host.error : 'connecting…'));
       return block;
     }
     if (summary) head.append(span('meta', summary(host)));
@@ -626,8 +637,33 @@
       document.getElementById('hosts').replaceChildren(...state.hosts.map(hostBlock));
     }
     document.getElementById('status').className = 'status ok';
-    set('status-text', `live · updated ${new Date(state.at * 1000).toLocaleTimeString()} · every ${state.interval} s`);
+    set('status-text', `live · updated ${new Date(state.at * 1000).toLocaleTimeString()}`);
+    showPeriod(state.interval);
   };
+
+  // Update period: the server applies it to every host and saves it.
+  const periodSelect = document.getElementById('period');
+  const showPeriod = (seconds) => {
+    if (document.activeElement === periodSelect) return;
+    const value = String(seconds);
+    if (![...periodSelect.options].some((option) => option.value === value)) {
+      periodSelect.append(new Option(value + ' s', value));
+    }
+    periodSelect.value = value;
+  };
+  periodSelect.addEventListener('change', async () => {
+    const response = await fetch('api/interval', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interval: Number(periodSelect.value) }),
+    }).catch(() => null);
+    periodSelect.blur();
+    if (!response || !response.ok) {
+      document.getElementById('status').className = 'status bad';
+      set('status-text', 'could not change the update period');
+      return;
+    }
+    period = Number(periodSelect.value) * 1000;
+  });
 
   let period = 1000;
   const tick = async () => {

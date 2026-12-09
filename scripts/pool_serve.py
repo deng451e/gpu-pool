@@ -50,6 +50,12 @@ STATE_DIR = Path.home() / ".gpu-pool"
 HIDE_FILE = STATE_DIR / "hide"
 # The Servers panel's choice: {"ssh_config": path, "hosts": [alias, ...]}.
 SELECTION_FILE = STATE_DIR / "selection.json"
+# Dashboard settings changed from the page: {"interval": seconds}.
+SETTINGS_FILE = STATE_DIR / "settings.json"
+DEFAULT_INTERVAL = 1.0
+# Update periods the page may set. Below 1 s the remote probe (nvidia-smi alone
+# can take a second) cannot keep up; above 10 min the page would look dead.
+MIN_INTERVAL, MAX_INTERVAL = 1.0, 600.0
 MAX_BODY_BYTES = 64 * 1024
 
 
@@ -170,6 +176,33 @@ def load_selection() -> Optional[dict]:
     return json.loads(SELECTION_FILE.read_text())
 
 
+def load_interval(args: argparse.Namespace) -> float:
+    """Decide the update period to start with.
+
+    Args:
+        args: Parsed options; ``interval`` is None unless ``--interval`` was given.
+
+    Returns:
+        ``--interval`` when given, else the period saved from the page, else
+        ``DEFAULT_INTERVAL``.
+    """
+    if args.interval is not None:
+        return args.interval
+    if not SETTINGS_FILE.exists():
+        return DEFAULT_INTERVAL
+    return float(json.loads(SETTINGS_FILE.read_text())["interval"])
+
+
+def save_interval(seconds: float) -> None:
+    """Remember the page's update period for the next start.
+
+    Args:
+        seconds: Update period to save.
+    """
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps({"interval": seconds}, indent=2) + "\n")
+
+
 def default_aliases(args: argparse.Namespace, config: Path) -> list[str]:
     """Choose the hosts to track when neither ``--hosts`` nor a saved choice does.
 
@@ -229,6 +262,7 @@ class Tracker:
         self.args = args
         self.reports = reports
         self.lock = threading.Lock()
+        self.interval: float = args.interval
         self.ssh_config = ""
         self.order: list[str] = []
         self.stops: dict[str, threading.Event] = {}
@@ -251,26 +285,57 @@ class Tracker:
             for alias in drop:
                 self.stops.pop(alias).set()
                 self.reports.pop(alias, None)
-            options = argparse.Namespace(
-                **{**vars(self.args), "ssh_config": ssh_config}
-            )
-            for alias in aliases:
-                if alias in self.stops:
-                    continue
-                stop = threading.Event()
-                self.stops[alias] = stop
-                threading.Thread(
-                    target=follow,
-                    args=(alias, options, self.reports, stop),
-                    daemon=True,
-                ).start()
             self.ssh_config = ssh_config
             self.order = list(aliases)
+            self._start_missing()
+
+    def set_interval(self, seconds: float) -> None:
+        """Change the update period of every tracked host.
+
+        The remote loop's sleep is fixed when its stream starts, so each host
+        reconnects; its last report stays on the page meanwhile.
+
+        Args:
+            seconds: New period between reports.
+        """
+        with self.lock:
+            if seconds == self.interval:
+                return
+            self.interval = seconds
+            for stop in self.stops.values():
+                stop.set()
+            self.stops.clear()
+            self._start_missing()
+
+    def period(self) -> float:
+        """Return the current update period in seconds."""
+        with self.lock:
+            return self.interval
 
     def current(self) -> tuple[str, list[str]]:
         """Return the SSH config and the tracked aliases in display order."""
         with self.lock:
             return self.ssh_config, list(self.order)
+
+    def _start_missing(self) -> None:
+        """Start a follower for each tracked alias without one; needs ``lock``."""
+        options = argparse.Namespace(
+            **{
+                **vars(self.args),
+                "ssh_config": self.ssh_config,
+                "interval": self.interval,
+            }
+        )
+        for alias in self.order:
+            if alias in self.stops:
+                continue
+            stop = threading.Event()
+            self.stops[alias] = stop
+            threading.Thread(
+                target=follow,
+                args=(alias, options, self.reports, stop),
+                daemon=True,
+            ).start()
 
 
 def hosts_document(tracker: Tracker, config: Optional[str]) -> dict:
@@ -306,18 +371,17 @@ def hosts_document(tracker: Tracker, config: Optional[str]) -> dict:
     return document
 
 
-def make_handler(tracker: Tracker, interval: float, host: str, port: int) -> type:
+def make_handler(tracker: Tracker, host: str, port: int) -> type:
     """Create the request handler bound to the tracker.
 
     Args:
-        tracker: Owns the followers and the tracked host list.
-        interval: Seconds between reports.
+        tracker: Owns the followers, the tracked host list and the period.
         host: Address the server binds, also accepted in Host/Origin.
         port: Port the server listens on, for the Host/Origin check.
 
     Returns:
-        A handler class serving ``/``, ``/api/state``, ``/api/hosts`` and
-        ``POST /api/track``.
+        A handler class serving ``/``, ``/api/state``, ``/api/hosts``,
+        ``POST /api/track`` and ``POST /api/interval``.
     """
     allowed = {f"127.0.0.1:{port}", f"localhost:{port}", f"{host}:{port}"}
 
@@ -331,7 +395,7 @@ def make_handler(tracker: Tracker, interval: float, host: str, port: int) -> typ
                 self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             elif url.path == "/api/state" and self.trusted():
                 _, aliases = tracker.current()
-                state = snapshot(tracker.reports, aliases, interval)
+                state = snapshot(tracker.reports, aliases, tracker.period())
                 self.reply_json(200, state)
             elif url.path == "/api/hosts" and self.trusted():
                 config = parse_qs(url.query).get("config", [None])[0]
@@ -340,8 +404,9 @@ def make_handler(tracker: Tracker, interval: float, host: str, port: int) -> typ
                 self.send_error(404)
 
         def do_POST(self) -> None:
-            """Apply and save a new selection from the Servers panel."""
-            if urlsplit(self.path).path != "/api/track" or not self.trusted():
+            """Apply and save a change from the page: hosts or update period."""
+            path = urlsplit(self.path).path
+            if path not in {"/api/track", "/api/interval"} or not self.trusted():
                 self.send_error(404)
                 return
             # Requiring JSON makes a cross-site form unable to post here.
@@ -351,6 +416,9 @@ def make_handler(tracker: Tracker, interval: float, host: str, port: int) -> typ
             length = int(self.headers.get("Content-Length", "0"))
             if length > MAX_BODY_BYTES:
                 self.send_error(413)
+                return
+            if path == "/api/interval":
+                self.set_interval(self.rfile.read(length))
                 return
             try:
                 body = json.loads(self.rfile.read(length))
@@ -374,6 +442,25 @@ def make_handler(tracker: Tracker, interval: float, host: str, port: int) -> typ
             selection = {"ssh_config": config, "hosts": ordered}
             SELECTION_FILE.write_text(json.dumps(selection, indent=2) + "\n")
             self.reply_json(200, hosts_document(tracker, None))
+
+        def set_interval(self, raw: bytes) -> None:
+            """Apply and save a new update period.
+
+            Args:
+                raw: Request body, ``{"interval": seconds}``.
+            """
+            try:
+                seconds = float(json.loads(raw)["interval"])
+            except (ValueError, KeyError, TypeError):
+                self.reply_json(400, {"error": "expected {interval: seconds}"})
+                return
+            if not MIN_INTERVAL <= seconds <= MAX_INTERVAL:
+                message = f"interval must be {MIN_INTERVAL:g} to {MAX_INTERVAL:g} s"
+                self.reply_json(400, {"error": message})
+                return
+            tracker.set_interval(seconds)
+            save_interval(seconds)
+            self.reply_json(200, {"interval": seconds})
 
         def trusted(self) -> bool:
             """Refuse requests a web page on another origin could make.
@@ -420,7 +507,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1", help="address to bind")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--interval", type=float, default=1.0, help="seconds")
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        help="seconds between updates (default: the period last set on the "
+        f"page, else {DEFAULT_INTERVAL:g})",
+    )
     parser.add_argument("--max-used-mib", type=int, default=1024)
     parser.add_argument("--max-util", type=int, default=10)
     parser.add_argument(
@@ -457,6 +550,7 @@ def main() -> int:
         level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%F %T"
     )
 
+    args.interval = load_interval(args)
     config, aliases = initial_selection(args)
     if args.list:
         print("\n".join(aliases))
@@ -466,7 +560,7 @@ def main() -> int:
     tracker.track(config, aliases)
     server = ThreadingHTTPServer(
         (args.host, args.port),
-        make_handler(tracker, args.interval, args.host, args.port),
+        make_handler(tracker, args.host, args.port),
     )
     url = f"http://127.0.0.1:{args.port}/"
     tracked = ", ".join(aliases) or "none yet: pick them in the Servers panel"

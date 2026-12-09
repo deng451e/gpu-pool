@@ -185,12 +185,19 @@ def parse_probe(alias: str, lines: list[str], max_used_mib: int, max_util: int) 
         max_util: A spare GPU has at most this utilization percentage.
 
     Returns:
-        The host and its GPUs.
+        The host and its GPUs, or a ``Host`` whose ``error`` holds nvidia-smi's
+        message when it failed (for example "Failed to initialize NVML:
+        Driver/library version mismatch" after a driver upgrade without reboot).
     """
     split = lines.index("---")
     claims = set(lines[split + 1 :])
+    rows = lines[1:split]
+    # nvidia-smi prints its errors on stdout, in place of the CSV rows.
+    failed = [row for row in rows if row.count(",") != 6]
+    if failed:
+        return Host(alias, hostname=lines[0], error=f"nvidia-smi: {failed[0]}")
     host = Host(alias, hostname=lines[0])
-    for row in lines[1:split]:
+    for row in rows:
         index, name, used, total, util, power, limit = (
             cell.strip() for cell in row.split(",")
         )
@@ -300,7 +307,7 @@ def print_table(hosts: list[Host]) -> None:
     """
     for host in hosts:
         if host.error:
-            print(f"{host.alias}: UNREACHABLE ({host.error})")
+            print(f"{host.alias}: UNAVAILABLE ({host.error})")
             continue
         print(f"{host.alias} ({host.hostname})")
         for gpu in host.gpus:
