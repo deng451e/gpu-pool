@@ -46,6 +46,8 @@ for "any free GPU".
    will do) and count. Model matters when the task names hardware, compares against earlier
    numbers taken on a model, or needs the memory (H200: 141 GB; RTX PRO 6000: 96 GB).
    The filter is a case- and space-insensitive substring of the `nvidia-smi` name.
+   Unified-memory GPUs (DGX Spark / GB10) report no memory of their own; they are shown with
+   the host's RAM as total and their processes' memory as used.
 2. **Look**: `python3 scripts/gpu_pool.py` prints every GPU with `SPARE` / `busy` /
    `claimed`; unreachable hosts are listed, not fatal. `--json` for the same data.
 3. **Pick and claim**:

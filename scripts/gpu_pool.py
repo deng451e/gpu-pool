@@ -33,13 +33,19 @@ CLAIM_DIR = "/tmp/gpu-pool-claims"
 # A claim covers the gap between picking a GPU and the job allocating memory
 # on it; after that the GPU shows up as busy on its own.
 CLAIM_MINUTES = 10
+UNIFIED = "---unified"
 PROBE_CMD = (
     "hostname; "
     "nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu,"
-    "power.draw,power.limit "
+    "power.draw,power.limit,uuid "
     "--format=csv,noheader,nounits; "
     "echo ---; "
-    f"find {CLAIM_DIR} -type f -mmin -{CLAIM_MINUTES} -printf '%f\\n' 2>/dev/null"
+    f"find {CLAIM_DIR} -type f -mmin -{CLAIM_MINUTES} -printf '%f\\n' 2>/dev/null; "
+    # Unified-memory GPUs (DGX Spark / GB10) report memory.used and
+    # memory.total as [N/A]; their memory is the host's RAM, and what is in
+    # use is the sum over the GPU's processes.
+    f"echo {UNIFIED}; awk '/^MemTotal:/ {{print int($2 / 1024)}}' /proc/meminfo; "
+    "nvidia-smi --query-compute-apps=gpu_uuid,used_memory --format=csv,noheader,nounits"
 )
 
 
@@ -174,13 +180,32 @@ def watts(cell: str) -> float:
     return 0.0 if cell.startswith("[") else float(cell)
 
 
+def unified_memory(lines: list[str]) -> tuple[int, dict[str, int]]:
+    """Parse the unified-memory section of ``PROBE_CMD`` output.
+
+    Args:
+        lines: The lines after ``UNIFIED``: host RAM in MiB, then one
+            ``gpu_uuid, used_memory`` row per GPU process.
+
+    Returns:
+        Host RAM in MiB, and the MiB in use per GPU UUID (processes whose
+        memory reads ``[N/A]`` count as 0).
+    """
+    used: dict[str, int] = {}
+    for row in lines[1:]:
+        uuid, mib = (cell.strip() for cell in row.split(","))
+        used[uuid] = used.get(uuid, 0) + (0 if mib.startswith("[") else int(mib))
+    return int(lines[0]), used
+
+
 def parse_probe(alias: str, lines: list[str], max_used_mib: int, max_util: int) -> Host:
     """Turn the output of ``PROBE_CMD`` into a ``Host`` with spare GPUs marked.
 
     Args:
         alias: SSH alias the output came from, or ``local``.
-        lines: Output lines: hostname, one CSV row per GPU, ``---``, then the
-            indices of claimed GPUs.
+        lines: Output lines: hostname, one CSV row per GPU, ``---``, the
+            indices of claimed GPUs, then ``UNIFIED`` and its section (see
+            ``unified_memory``).
         max_used_mib: A spare GPU has at most this much memory in use.
         max_util: A spare GPU has at most this utilization percentage.
 
@@ -188,19 +213,24 @@ def parse_probe(alias: str, lines: list[str], max_used_mib: int, max_util: int) 
         The host and its GPUs, or a ``Host`` whose ``error`` holds nvidia-smi's
         message when it failed (for example "Failed to initialize NVML:
         Driver/library version mismatch" after a driver upgrade without reboot).
+        A unified-memory GPU gets the host's RAM as its total and its
+        processes' memory as used.
     """
-    split = lines.index("---")
-    claims = set(lines[split + 1 :])
+    split, unified_at = lines.index("---"), lines.index(UNIFIED)
+    claims = set(lines[split + 1 : unified_at])
     rows = lines[1:split]
     # nvidia-smi prints its errors on stdout, in place of the CSV rows.
-    failed = [row for row in rows if row.count(",") != 6]
+    failed = [row for row in rows if row.count(",") != 7]
     if failed:
         return Host(alias, hostname=lines[0], error=f"nvidia-smi: {failed[0]}")
+    host_mib, app_mib = unified_memory(lines[unified_at + 1 :])
     host = Host(alias, hostname=lines[0])
     for row in rows:
-        index, name, used, total, util, power, limit = (
+        index, name, used, total, util, power, limit, uuid = (
             cell.strip() for cell in row.split(",")
         )
+        if total.startswith("["):
+            used, total = str(app_mib.get(uuid, 0)), str(host_mib)
         claimed = index in claims
         host.gpus.append(
             Gpu(
@@ -379,12 +409,12 @@ def main() -> int:
     parser.add_argument("--max-util", type=int, default=10)
     parser.add_argument(
         "--pattern",
-        default=DEFAULT_PATTERNS,
+        default=os.environ.get("GPU_POOL_PATTERN", DEFAULT_PATTERNS),
         help="comma-separated alias globs that make up the pool",
     )
     parser.add_argument(
         "--exclude",
-        default=DEFAULT_EXCLUDE,
+        default=os.environ.get("GPU_POOL_EXCLUDE", DEFAULT_EXCLUDE),
         help="regex of aliases to leave out (default: CI servers)",
     )
     parser.add_argument("--ssh-config", default=DEFAULT_SSH_CONFIG)
