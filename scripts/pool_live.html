@@ -29,10 +29,22 @@
   .tile span { display: block; color: var(--muted); font-size: 12px; }
   .tile b { font-size: 26px; font-weight: 600; }
   .tile small { color: var(--muted); font-size: 14px; font-weight: 400; }
-  .hosts { display: flex; flex-direction: column; gap: 14px; }
+  /* Hosts take the full width, except compact ones (4 GPUs or fewer, e.g. a
+     DGX Spark), which pair up two to a row with half-size grids. */
+  .hosts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row dense; gap: 14px; }
+  .hosts > * { grid-column: 1 / -1; }
+  .hosts > .compact { grid-column: auto; }
+  .compact .grid8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .compact .grid8 > * { grid-row: auto !important; grid-column: auto !important; }
+  .compact .grid8 > .half { grid-column: span 2 !important; }
+  .compact .grid8 > .core-box, .compact .grid8 > .span-rows { grid-column: 1 / -1 !important; }
   .host { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .host-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
   .host-name { font-weight: 600; font-size: 15px; }
+  /* A group from the Servers panel: its hosts sit together on a blue ground. */
+  .region { background: color-mix(in srgb, var(--heat) 13%, var(--bg)); border: 1px solid color-mix(in srgb, var(--heat) 45%, var(--line)); border-radius: 10px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .region-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+  .region-name { color: var(--heat); font-size: 12.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
   .meta { color: var(--muted); font-size: 12.5px; }
   .meta b { color: var(--fg); font-weight: 600; }
   .err { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
@@ -88,10 +100,11 @@
     .grid8 > .half { grid-column: span 2 !important; }
     .grid8 > .core-box, .grid8 > .span-rows { grid-column: 1 / -1 !important; }
     .pill-text { display: none; }
+    .hosts > .compact, .heat-rows > .compact { grid-column: 1 / -1; }
   }
   @media (max-width: 520px) {
-    .grid8 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .grid8 > .half { grid-column: span 1 !important; }
+    .grid8, .compact .grid8 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid8 > .half, .compact .grid8 > .half { grid-column: span 1 !important; }
     .pill-text { display: inline; }
   }
   .core { aspect-ratio: 1; border-radius: 2px; background: color-mix(in srgb, var(--heat) calc(var(--p) * 1%), var(--track)); }
@@ -102,7 +115,10 @@
   .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--muted); font-size: 12px; }
   .legend .ramp { width: 90px; height: 10px; border-radius: 2px; background: linear-gradient(90deg, var(--track), var(--heat)); }
   .legend .swatch { width: 14px; height: 14px; border-radius: 3px; }
-  .heat-rows { display: flex; flex-direction: column; gap: 6px; }
+  .heat-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row dense; gap: 6px 24px; }
+  .heat-rows > * { grid-column: 1 / -1; }
+  .heat-rows > .compact { grid-column: auto; }
+  .heat-row.compact .heat-sq { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .heat-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
   .heat-row > a { width: 9rem; flex: none; color: var(--fg); font-size: 12.5px; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .heat-row > a:hover { text-decoration: underline; }
@@ -135,7 +151,11 @@
   .srv-config { display: flex; align-items: center; gap: 8px; }
   .srv-tools { display: flex; gap: 8px; }
   .srv-list { overflow: auto; min-height: 120px; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
-  .srv-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 6px; cursor: pointer; }
+  .srv-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 7.5rem; align-items: center; gap: 10px; padding: 5px 6px 5px 10px; border-radius: 6px; }
+  .srv-row label { display: contents; cursor: pointer; }
+  .srv-row label > * { cursor: pointer; }
+  .srv .srv-row input.srv-group { font-family: var(--sans); padding: 4px 7px; width: 100%; }
+  @media (max-width: 520px) { .srv-row { grid-template-columns: 18px minmax(0, 1fr) 6rem; } .srv-row .addr { display: none; } }
   .srv-row:hover { background: var(--bg); }
   .srv-row input { margin: 0; accent-color: var(--heat); }
   .srv-row .alias { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -181,7 +201,7 @@
     <div class="srv">
       <div class="srv-head">
         <h2 id="srv-title">Servers to track</h2>
-        <span class="meta">from an SSH config; applied live and remembered</span>
+        <span class="meta">from an SSH config; applied live and remembered. Servers with the same group name are shown together.</span>
       </div>
       <label class="srv-config">
         <span class="meta">SSH config</span>
@@ -194,6 +214,7 @@
         <button type="button" class="btn" id="srv-none">None</button>
       </div>
       <div class="srv-list" id="srv-list" role="group" aria-label="Servers"></div>
+      <datalist id="srv-groups"></datalist>
       <div class="err" id="srv-error" role="alert"></div>
       <div class="srv-foot">
         <span class="meta" id="srv-count"></span>
@@ -609,6 +630,31 @@
   };
   for (const button of document.querySelectorAll('.tabs button')) button.addEventListener('click', () => showView(button.dataset.view));
 
+  // Ungrouped hosts first, then one blue region per group, in the order the
+  // groups first appear in the tracked list.
+  const COMPACT_GPUS = 4;
+  const block = (render) => (host) => {
+    const node = render(host);
+    if (host.gpus && host.gpus.length && host.gpus.length <= COMPACT_GPUS) node.classList.add('compact');
+    return node;
+  };
+  const grouped = (hosts, plain, bodyCls) => {
+    const render = block(plain);
+    const out = hosts.filter((host) => !host.group).map(render);
+    for (const name of [...new Set(hosts.map((host) => host.group).filter(Boolean))]) {
+      const members = hosts.filter((host) => host.group === name);
+      const gpus = members.flatMap((host) => host.gpus || []);
+      const region = el('section', 'region'), head = el('div', 'region-head');
+      region.setAttribute('aria-label', name);
+      head.append(el('span', 'region-name', name), el('span', 'meta', `${members.length} server${members.length === 1 ? '' : 's'}` +
+        (gpus.length ? ` · ${gpus.filter((gpu) => gpu.spare).length} of ${gpus.length} GPUs spare` : '')));
+      const body = el('div', bodyCls);
+      body.append(...members.map(render));
+      region.append(head, body);
+      out.push(region);
+    }
+    return out;
+  };
   const set = (id, text) => { document.getElementById(id).textContent = text; };
   const draw = (state) => {
     const live = state.hosts.filter((host) => host.gpus);
@@ -629,12 +675,12 @@
       document.getElementById('heat').replaceChildren();
       document.getElementById('hosts').replaceChildren(note.cloneNode(true));
     } else if (view === 'overview') {
-      document.getElementById('ov-hosts').replaceChildren(...state.hosts.map(overviewBlock));
-      document.getElementById('ov-cpu').replaceChildren(...state.hosts.map(cpuSection));
-      document.getElementById('ov-storage').replaceChildren(...state.hosts.map(storageSection));
+      document.getElementById('ov-hosts').replaceChildren(...grouped(state.hosts, overviewBlock, 'hosts'));
+      document.getElementById('ov-cpu').replaceChildren(...grouped(state.hosts, cpuSection, 'hosts'));
+      document.getElementById('ov-storage').replaceChildren(...grouped(state.hosts, storageSection, 'hosts'));
     } else {
-      document.getElementById('heat').replaceChildren(...state.hosts.map(heatRow));
-      document.getElementById('hosts').replaceChildren(...state.hosts.map(hostBlock));
+      document.getElementById('heat').replaceChildren(...grouped(state.hosts, heatRow, 'heat-rows'));
+      document.getElementById('hosts').replaceChildren(...grouped(state.hosts, hostBlock, 'hosts'));
     }
     document.getElementById('status').className = 'status ok';
     set('status-text', `live · updated ${new Date(state.at * 1000).toLocaleTimeString()}`);
@@ -683,7 +729,12 @@
     dialog: document.getElementById('srv'), list: document.getElementById('srv-list'),
     config: document.getElementById('srv-config'), filter: document.getElementById('srv-filter'),
     error: document.getElementById('srv-error'), count: document.getElementById('srv-count'),
-    apply: document.getElementById('srv-apply'), hosts: [], checked: new Set(),
+    apply: document.getElementById('srv-apply'), names: document.getElementById('srv-groups'),
+    hosts: [], checked: new Set(), groups: new Map(),
+  };
+  const srvNames = () => {
+    const names = [...new Set([...srv.groups.values()].map((name) => name.trim()).filter(Boolean))].sort();
+    srv.names.replaceChildren(...names.map((name) => new Option(name)));
   };
   const srvMatches = (host) => {
     const text = srv.filter.value.trim().toLowerCase();
@@ -691,14 +742,23 @@
   };
   const srvRender = () => {
     const rows = srv.hosts.filter(srvMatches).map((host) => {
-      const row = el('label', 'srv-row'), box = el('input');
+      const row = el('div', 'srv-row'), pick = el('label'), box = el('input'), group = el('input', 'srv-group');
       box.type = 'checkbox';
+      group.type = 'text';
+      group.placeholder = 'group';
+      group.value = srv.groups.get(host.alias) || '';
+      group.maxLength = 40;
+      group.setAttribute('list', 'srv-groups');
+      group.setAttribute('aria-label', 'Group of ' + host.alias);
+      group.addEventListener('input', () => { srv.groups.set(host.alias, group.value); });
+      group.addEventListener('change', srvNames);
       box.checked = srv.checked.has(host.alias);
       box.addEventListener('change', () => {
         if (box.checked) srv.checked.add(host.alias); else srv.checked.delete(host.alias);
         srvCount();
       });
-      row.append(box, el('span', 'alias', host.alias), el('span', 'addr', host.hostname));
+      pick.append(box, el('span', 'alias', host.alias), el('span', 'addr', host.hostname));
+      row.append(pick, group);
       return row;
     });
     srv.list.replaceChildren(...(rows.length ? rows : [el('div', 'srv-empty', srv.hosts.length ? 'No server matches the filter.' : 'No hosts in this config.')]));
@@ -715,6 +775,8 @@
     srv.config.value = doc.ssh_config;
     srv.hosts = doc.hosts;
     srv.checked = new Set(doc.hosts.filter((host) => host.tracked).map((host) => host.alias));
+    srv.groups = new Map(doc.hosts.map((host) => [host.alias, host.group || '']));
+    srvNames();
     if (doc.error) srv.error.textContent = doc.error;
     srvRender();
   };
@@ -738,7 +800,7 @@
     const hosts = srv.hosts.map((host) => host.alias).filter((alias) => srv.checked.has(alias));
     const response = await fetch('api/track', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ssh_config: srv.config.value.trim(), hosts }),
+      body: JSON.stringify({ ssh_config: srv.config.value.trim(), hosts, groups: Object.fromEntries(srv.groups) }),
     });
     const doc = await response.json().catch(() => ({ error: 'Request failed (' + response.status + ').' }));
     if (!response.ok) { srv.error.textContent = doc.error || 'Request failed.'; return; }

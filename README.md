@@ -16,7 +16,8 @@ python3 scripts/pool_serve.py        # opens http://127.0.0.1:8765/
 ```
 
 Click **Servers** to pick hosts from `~/.ssh/config` or any config path; the choice is
-saved. macOS app: `python3 mac/build_installer.py --out install.sh && bash install.sh`.
+saved. Give servers a group name there to show them together in one shaded region.
+macOS app: `python3 mac/build_installer.py --out install.sh && bash install.sh`.
 
 ## Find spare GPUs
 

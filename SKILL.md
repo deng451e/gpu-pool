@@ -153,6 +153,11 @@ no authentication: keep it on localhost and reach it from another machine throug
   the default set is the pool hosts minus the aliases or globs in `~/.gpu-pool/hide`. The
   selection API only answers requests addressed to 127.0.0.1/localhost from the page
   itself (Host/Origin checks, JSON-only POST).
+- **Groups**: each server in the **Servers** dialog has a group field. Servers with the
+  same group name are drawn together in a shaded region, with a count of their spare GPUs,
+  in every section of both tabs; ungrouped servers come first. Groups are saved in
+  `~/.gpu-pool/groups.json` (`{"alias": "group"}`). Servers with 4 or fewer GPUs share a
+  row, two to a row, on wide screens.
 - **Update period**: the header's **Update every** picker (1 s to 1 min) sets how often every
   host reports; changing it reconnects each host's stream. The choice is saved in
   `~/.gpu-pool/settings.json`; `--interval` overrides it for one run.

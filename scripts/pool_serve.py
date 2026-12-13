@@ -52,6 +52,9 @@ HIDE_FILE = STATE_DIR / "hide"
 SELECTION_FILE = STATE_DIR / "selection.json"
 # Dashboard settings changed from the page: {"interval": seconds}.
 SETTINGS_FILE = STATE_DIR / "settings.json"
+# Named regions on the page, from the Servers panel: {"alias": "group name"}.
+GROUPS_FILE = STATE_DIR / "groups.json"
+MAX_GROUP_NAME = 40
 DEFAULT_INTERVAL = 1.0
 # Update periods the page may set. Below 1 s the remote probe (nvidia-smi alone
 # can take a second) cannot keep up; above 10 min the page would look dead.
@@ -59,17 +62,24 @@ MIN_INTERVAL, MAX_INTERVAL = 1.0, 600.0
 MAX_BODY_BYTES = 64 * 1024
 
 
-def snapshot(reports: dict[str, Report], aliases: list[str], interval: float) -> dict:
+def snapshot(
+    reports: dict[str, Report],
+    aliases: list[str],
+    interval: float,
+    groups: dict[str, str],
+) -> dict:
     """Build the JSON document the live page draws.
 
     Args:
         reports: Latest report per alias; aliases without one are connecting.
         aliases: Display order, ``local`` first.
         interval: Seconds between reports, used to flag stale hosts.
+        groups: Group name per alias; ungrouped aliases are absent.
 
     Returns:
         ``{"at": epoch seconds, "interval": seconds, "hosts": [...]}`` with one
-        entry per distinct machine. A host entry has ``alias`` and ``state``
+        entry per distinct machine. A host entry has ``alias``, ``group``
+        (empty when ungrouped) and ``state``
         (``ok``, ``stale``, ``connecting`` or ``unreachable``); reachable hosts
         add ``hostname``, ``age``, ``gpus``, ``disks``, ``stats``, ``nodes``
         (per-core CPU percent by NUMA node) and ``membw_gbps`` (memory traffic
@@ -81,12 +91,18 @@ def snapshot(reports: dict[str, Report], aliases: list[str], interval: float) ->
     seen: set[str] = set()
     for alias in aliases:
         report = reports.get(alias)
+        group = groups.get(alias, "")
         if report is None:
-            hosts.append({"alias": alias, "state": "connecting"})
+            hosts.append({"alias": alias, "group": group, "state": "connecting"})
             continue
         if report.host.error:
             hosts.append(
-                {"alias": alias, "state": "unreachable", "error": report.host.error}
+                {
+                    "alias": alias,
+                    "group": group,
+                    "state": "unreachable",
+                    "error": report.host.error,
+                }
             )
             continue
         if report.host.hostname in seen:
@@ -96,6 +112,7 @@ def snapshot(reports: dict[str, Report], aliases: list[str], interval: float) ->
         hosts.append(
             {
                 "alias": alias,
+                "group": group,
                 "state": "stale" if age > STALE_INTERVALS * interval else "ok",
                 "hostname": report.host.hostname,
                 "age": round(age, 1),
@@ -174,6 +191,39 @@ def load_selection() -> Optional[dict]:
     if not SELECTION_FILE.exists():
         return None
     return json.loads(SELECTION_FILE.read_text())
+
+
+def load_groups() -> dict[str, str]:
+    """Read the saved host groups.
+
+    Returns:
+        Group name per alias; empty when nothing has been saved yet.
+    """
+    if not GROUPS_FILE.exists():
+        return {}
+    return json.loads(GROUPS_FILE.read_text())
+
+
+def parse_groups(raw: object) -> dict[str, str]:
+    """Validate the groups the page sent.
+
+    Args:
+        raw: ``{"alias": "group name"}``; blank names mean ungrouped.
+
+    Returns:
+        Group name per alias, names stripped and blank ones dropped.
+
+    Raises:
+        ValueError: When ``raw`` is not a string map or a name is too long.
+    """
+    if not isinstance(raw, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in raw.items()
+    ):
+        raise ValueError("groups must map aliases to names")
+    groups = {alias: name.strip() for alias, name in raw.items() if name.strip()}
+    if any(len(name) > MAX_GROUP_NAME for name in groups.values()):
+        raise ValueError(f"group names are at most {MAX_GROUP_NAME} characters")
+    return groups
 
 
 def load_interval(args: argparse.Namespace) -> float:
@@ -383,6 +433,7 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
         A handler class serving ``/``, ``/api/state``, ``/api/hosts``,
         ``POST /api/track`` and ``POST /api/interval``.
     """
+    groups = load_groups()
     allowed = {f"127.0.0.1:{port}", f"localhost:{port}", f"{host}:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -395,16 +446,19 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
                 self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             elif url.path == "/api/state" and self.trusted():
                 _, aliases = tracker.current()
-                state = snapshot(tracker.reports, aliases, tracker.period())
+                state = snapshot(tracker.reports, aliases, tracker.period(), groups)
                 self.reply_json(200, state)
             elif url.path == "/api/hosts" and self.trusted():
                 config = parse_qs(url.query).get("config", [None])[0]
-                self.reply_json(200, hosts_document(tracker, config))
+                document = hosts_document(tracker, config)
+                for entry in document["hosts"]:
+                    entry["group"] = groups.get(entry["alias"], "")
+                self.reply_json(200, document)
             else:
                 self.send_error(404)
 
         def do_POST(self) -> None:
-            """Apply and save a change from the page: hosts or update period."""
+            """Apply and save a change from the page: hosts and groups, or period."""
             path = urlsplit(self.path).path
             if path not in {"/api/track", "/api/interval"} or not self.trusted():
                 self.send_error(404)
@@ -423,8 +477,12 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
             try:
                 body = json.loads(self.rfile.read(length))
                 config, hosts = str(body["ssh_config"]), list(body["hosts"])
-            except (ValueError, KeyError, TypeError):
+                chosen = parse_groups(body.get("groups", groups))
+            except (json.JSONDecodeError, KeyError, TypeError):
                 self.reply_json(400, {"error": "expected {ssh_config, hosts}"})
+                return
+            except ValueError as error:
+                self.reply_json(400, {"error": str(error)})
                 return
             document = hosts_document(tracker, config)
             if "error" in document:
@@ -441,6 +499,11 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             selection = {"ssh_config": config, "hosts": ordered}
             SELECTION_FILE.write_text(json.dumps(selection, indent=2) + "\n")
+            # Groups of aliases from other configs are kept.
+            for alias in known:
+                groups.pop(alias, None)
+            groups.update({a: n for a, n in chosen.items() if a in known})
+            GROUPS_FILE.write_text(json.dumps(groups, indent=2) + "\n")
             self.reply_json(200, hosts_document(tracker, None))
 
         def set_interval(self, raw: bytes) -> None:
