@@ -150,8 +150,10 @@ def topology_usage(
     for line in lines:
         kind, _, rest = line.partition(" ")
         if kind == "n":
-            node, cpulist = rest.split()
-            layout.append((int(node), expand_cpulist(cpulist)))
+            node, _, cpulist = rest.partition(" ")
+            # A memory-only node (e.g. CXL expansion) has no CPUs to draw.
+            if cpulist.strip():
+                layout.append((int(node), expand_cpulist(cpulist.strip())))
         elif kind == "m" and rest.isdigit():
             current.membw_bytes.append(int(rest))
         elif kind == "c":
