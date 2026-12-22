@@ -259,6 +259,10 @@
   </div>
 </main>
 <script>
+  // Some filesystems (e.g. experimental ones) report garbage sizes. A disk of
+  // 1 EiB or more is shown as such and left out of every total.
+  const MAX_DISK_GB = 1024 ** 3;
+  const saneDisk = (disk) => disk.free_gb / Math.max(1e-9, 1 - disk.used_pct / 100) < MAX_DISK_GB;
   const DISK_WARN_PCT = 80, DISK_FULL_PCT = 90, LOAD_WARN_PCT = 80, LOAD_FULL_PCT = 95;
   const CORE_HOT_PCT = 90;
   // Theoretical peak per socket: 8 channels of DDR5-4800 at 38.4 GB/s each.
@@ -379,7 +383,8 @@
     for (const disk of [...host.disks].sort((a, b) => a.mount.localeCompare(b.mount))) {
       const cls = level(disk.used_pct, DISK_WARN_PCT, DISK_FULL_PCT);
       const cell = el('div', 'cell ' + cls), vals = el('div', 'vals');
-      vals.append(el('b', null, disk.free_gb.toFixed(0)), ' GB free · ', el('b', null, disk.used_pct.toFixed(0)), '%');
+      if (saneDisk(disk)) vals.append(el('b', null, disk.free_gb.toFixed(0)), ' GB free · ', el('b', null, disk.used_pct.toFixed(0)), '%');
+      else vals.append('bad size reported');
       cell.append(el('div', 'mount', disk.mount), bar(disk.used_pct, cls), vals);
       disks.append(cell);
     }
@@ -407,8 +412,8 @@
     const busy = average(gpus.map((gpu) => gpu.util_pct));
     const watts = gpus.reduce((sum, gpu) => sum + gpu.power_w, 0);
     const limit = gpus.reduce((sum, gpu) => sum + gpu.power_limit_w, 0);
-    const free = host.disks.reduce((sum, disk) => sum + disk.free_gb, 0);
-    const space = host.disks.reduce((sum, disk) => sum + disk.free_gb / Math.max(1e-9, 1 - disk.used_pct / 100), 0);
+    const free = host.disks.filter(saneDisk).reduce((sum, disk) => sum + disk.free_gb, 0);
+    const space = host.disks.filter(saneDisk).reduce((sum, disk) => sum + disk.free_gb / Math.max(1e-9, 1 - disk.used_pct / 100), 0);
     const noDcgm = 'No DCGM host engine on this host, so SM and tensor-core activity are not measured.';
     grid.append(
       cellOf({ title: 'CPU', aside: `${stats.cpu_cores}`, pct: stats.cpu_pct, left: [bold(stats.cpu_pct.toFixed(0)), '%'], right: 'avg' }),
@@ -615,6 +620,12 @@
   const storageGrid = (host) => {
     const grid = el('div', 'grid8');
     for (const disk of [...host.disks].sort((a, b) => a.mount.localeCompare(b.mount))) {
+      if (!saneDisk(disk)) {
+        const bad = cellOf({ title: span('mount', disk.mount), pct: 0, left: 'bad size', right: '', cls: 'na' });
+        bad.title = `${disk.mount}: the filesystem reports an impossible size; left out of the totals`;
+        grid.append(bad);
+        continue;
+      }
       const cell = cellOf({ title: span('mount', disk.mount), pct: disk.used_pct, left: size(disk.free_gb),
         right: [bold(disk.used_pct.toFixed(0)), '%'], cls: level(disk.used_pct, DISK_WARN_PCT, DISK_FULL_PCT) });
       cell.title = `${disk.mount}: ${disk.free_gb.toFixed(0)} GB free, ${disk.used_pct.toFixed(1)}% used`;
@@ -622,7 +633,7 @@
     }
     return [grid];
   };
-  const storageSection = (host) => sectionBlock(host, storageGrid, (h) => [...size(h.disks.reduce((sum, d) => sum + d.free_gb, 0)), ' free']);
+  const storageSection = (host) => sectionBlock(host, storageGrid, (h) => [...size(h.disks.filter(saneDisk).reduce((sum, d) => sum + d.free_gb, 0)), ' free']);
 
   let view = location.hash === '#details' ? 'details' : 'overview';
   let lastState = null;
@@ -730,7 +741,7 @@
     set('t-gpus', 'of ' + gpus.length);
     set('t-up', live.filter((host) => host.state === 'ok').length);
     set('t-hosts', 'of ' + state.hosts.length);
-    set('t-free', (disks.reduce((sum, disk) => sum + disk.free_gb, 0) / 1024).toFixed(1));
+    set('t-free', (disks.filter(saneDisk).reduce((sum, disk) => sum + disk.free_gb, 0) / 1024).toFixed(1));
     set('t-full', disks.filter((disk) => disk.used_pct >= DISK_FULL_PCT).length);
     set('t-fs', 'of ' + disks.length);
     lastState = state;
