@@ -51,6 +51,16 @@
   .tint-sw[aria-pressed="true"] { border-color: var(--fg); }
   .region-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
   .region-name { color: var(--tint); font-size: 12.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  /* Who is on a GPU: one card outside the grids, so redraws do not close it. */
+  .gpu-tip { position: fixed; z-index: 20; width: max-content; max-width: min(360px, calc(100vw - 16px)); padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 26px rgb(0 0 0 / .5); font-size: 12.5px; pointer-events: none; }
+  .gpu-tip[hidden] { display: none; }
+  .tip-head { color: var(--muted); }
+  .tip-user { margin-top: 8px; display: flex; justify-content: space-between; gap: 18px; }
+  .tip-user b { font-weight: 600; font-size: 13.5px; overflow-wrap: anywhere; }
+  .tip-user span { white-space: nowrap; }
+  .tip-proc { color: var(--muted); display: flex; justify-content: space-between; gap: 18px; }
+  .tip-proc span:last-child { white-space: nowrap; }
+  .tip-note { color: var(--muted); margin-top: 8px; }
   .meta { color: var(--muted); font-size: 12.5px; }
   .meta b { color: var(--fg); font-weight: 600; }
   .err { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
@@ -258,6 +268,7 @@
   <section class="hosts" id="hosts"></section>
   </div>
 </main>
+<div class="gpu-tip" id="gpu-tip" role="tooltip" hidden></div>
 <script>
   // Some filesystems (e.g. experimental ones) report garbage sizes. A disk of
   // 1 EiB or more is shown as such and left out of every total.
@@ -428,6 +439,58 @@
     grid.firstChild.title = `CPU: ${stats.cpu_pct.toFixed(1)}% average over ${stats.cpu_cores} CPUs`;
     return grid;
   };
+  // The card shown while the pointer is on a GPU: who runs what on it, and for
+  // how long. Cells register themselves; a redraw replaces the cell under the
+  // pointer, so draw() calls tipRefresh() to look it up again.
+  const duration = (seconds) => {
+    const m = Math.floor(seconds / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    return d ? `${d} d ${h % 24} h` : h ? `${h} h ${m % 60} min` : m ? `${m} min` : `${Math.floor(seconds)} s`;
+  };
+  const tip = document.getElementById('gpu-tip'), tipCells = new WeakMap();
+  let tipAt = null;
+  const tipCell = (cell, gpu, text) => {
+    tipCells.set(cell, { gpu, text });
+    cell.classList.add('has-tip');
+  };
+  // An owner label names the person; without one a container is named instead,
+  // because its processes usually all belong to root.
+  const tipWho = (proc) => proc.owner ? proc.owner.split('@')[0] :
+    proc.container ? `container ${proc.container}` : proc.user || 'unknown user';
+  const tipShow = ({ gpu, text }) => {
+    const procs = gpu.processes || [], people = new Map();
+    for (const proc of procs) people.set(tipWho(proc), [...(people.get(tipWho(proc)) || []), proc]);
+    const rows = [el('div', 'tip-head', text)];
+    for (const [who, own] of people) {
+      const times = own.map((proc) => proc.seconds).filter((s) => s !== null);
+      const line = el('div', 'tip-user');
+      line.append(el('b', null, who), el('span', null, times.length ? 'running ' + duration(Math.max(...times)) : 'run time unknown'));
+      rows.push(line);
+      for (const proc of own) {
+        const item = el('div', 'tip-proc');
+        item.append(el('span', null, proc.command || 'pid ' + proc.pid),
+          el('span', null, (proc.used_mib === null ? '' : gpuGb(proc.used_mib) + ' GB') + (own.length > 1 && proc.seconds !== null ? ' · ' + duration(proc.seconds) : '')));
+        rows.push(item);
+      }
+    }
+    if (!procs.length) rows.push(el('div', 'tip-note', gpu.used_mib > 1024 ? 'Memory is in use, but no process is visible.' : 'No one is running anything here now.'));
+    if (procs.some((proc) => proc.container && !proc.owner)) rows.push(el('div', 'tip-note', `Started in Docker as ${[...new Set(procs.filter((proc) => proc.container && !proc.owner).map((proc) => proc.user || 'unknown'))].join(', ')}; the container does not say who owns it.`));
+    tip.replaceChildren(...rows);
+    tip.hidden = false;
+    const box = tip.getBoundingClientRect(), gap = 14;
+    const left = tipAt.x + gap + box.width > innerWidth - 8 ? tipAt.x - gap - box.width : tipAt.x + gap;
+    const top = tipAt.y + gap + box.height > innerHeight - 8 ? tipAt.y - gap - box.height : tipAt.y + gap;
+    tip.style.left = Math.max(8, left) + 'px';
+    tip.style.top = Math.max(8, top) + 'px';
+  };
+  const tipRefresh = () => {
+    const under = tipAt && document.elementFromPoint(tipAt.x, tipAt.y);
+    const cell = under && under.closest('.has-tip');
+    if (cell && tipCells.has(cell)) tipShow(tipCells.get(cell)); else tip.hidden = true;
+  };
+  document.addEventListener('pointermove', (event) => { tipAt = { x: event.clientX, y: event.clientY }; tipRefresh(); });
+  document.addEventListener('pointerdown', (event) => { tipAt = { x: event.clientX, y: event.clientY }; tipRefresh(); });
+  document.addEventListener('scroll', tipRefresh, { passive: true, capture: true });
+  document.documentElement.addEventListener('pointerleave', () => { tipAt = null; tip.hidden = true; });
   const gpuDetailCell = (gpu) => {
     const state = gpu.spare ? 'spare' : gpu.claimed ? 'claimed' : 'busy';
     const cls = gpu.spare ? 'ok' : gpu.claimed ? 'warn' : '';
@@ -441,9 +504,9 @@
       gpu.sm_active_pct !== null ? metric('SM', gpu.sm_active_pct, gpu.sm_active_pct.toFixed(0) + '%') : metric('SM', 0, '–'),
       gpu.tensor_active_pct !== null ? metric('TC', gpu.tensor_active_pct, gpu.tensor_active_pct.toFixed(0) + '%') : metric('TC', 0, '–'),
       gpu.power_limit_w ? metric('Pwr', 100 * gpu.power_w / gpu.power_limit_w, gpu.power_w.toFixed(0) + ' W') : metric('Pwr', 0, '–'));
-    cell.title = `GPU ${gpu.index}: ${gpuGb(gpu.used_mib)} of ${(gpu.total_mib / 1024).toFixed(0)} GB; a kernel ran ${gpu.util_pct}% of the time` +
+    tipCell(cell, gpu, `GPU ${gpu.index}: ${gpuGb(gpu.used_mib)} of ${(gpu.total_mib / 1024).toFixed(0)} GB; a kernel ran ${gpu.util_pct}% of the time` +
       (gpu.sm_active_pct !== null ? `; SMs active ${gpu.sm_active_pct.toFixed(1)}%, tensor cores ${gpu.tensor_active_pct.toFixed(1)}%` : '; no DCGM on this host') +
-      `; ${gpu.power_w.toFixed(0)} of ${gpu.power_limit_w.toFixed(0)} W`;
+      `; ${gpu.power_w.toFixed(0)} of ${gpu.power_limit_w.toFixed(0)} W`);
     return cell;
   };
   const hostBlock = (host) => {
@@ -506,7 +569,7 @@
       sq.append(memLine);
       const what = load.est ? `power ${gpu.power_w.toFixed(0)} of ${gpu.power_limit_w.toFixed(0)} W` :
         `SM active ${gpu.sm_active_pct.toFixed(1)}%, tensor cores ${gpu.tensor_active_pct.toFixed(1)}%`;
-      sq.title = `GPU ${gpu.index}: ${what}; busy ${gpu.util_pct}%; memory ${(gpu.used_mib / 1024).toFixed(0)} of ${(gpu.total_mib / 1024).toFixed(0)} GB`;
+      tipCell(sq, gpu, `GPU ${gpu.index}: ${what}; busy ${gpu.util_pct}%; memory ${(gpu.used_mib / 1024).toFixed(0)} of ${(gpu.total_mib / 1024).toFixed(0)} GB`);
       parts.push(`GPU ${gpu.index} ${load.pct.toFixed(0)}%`);
       squares.append(sq);
     }
@@ -540,7 +603,7 @@
       pill.append(el('i', 'dot'), el('span', 'pill-text', state));
       const cell = cellOf({ title: 'GPU ' + gpu.index, aside: pill, pct: 100 * gpu.used_mib / gpu.total_mib,
         left: [bold(gpuGb(gpu.used_mib)), ' GB'], right: [bold(String(gpu.util_pct)), '%'], cls, barCls: '' });
-      cell.title = `GPU ${gpu.index}: ${(gpu.used_mib / 1024).toFixed(1)} of ${(gpu.total_mib / 1024).toFixed(0)} GB memory, ${gpu.util_pct}% utilization`;
+      tipCell(cell, gpu, `GPU ${gpu.index}: ${(gpu.used_mib / 1024).toFixed(1)} of ${(gpu.total_mib / 1024).toFixed(0)} GB memory, ${gpu.util_pct}% utilization`);
       gpus.append(cell);
     }
     block.append(gpus);
@@ -764,6 +827,7 @@
     document.getElementById('status').className = 'status ok';
     set('status-text', `live · updated ${new Date(state.at * 1000).toLocaleTimeString()}`);
     showPeriod(state.interval);
+    tipRefresh();
   };
 
   // Update period: the server applies it to every host and saves it.

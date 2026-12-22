@@ -34,6 +34,23 @@ CLAIM_DIR = "/tmp/gpu-pool-claims"
 # on it; after that the GPU shows up as busy on its own.
 CLAIM_MINUTES = 10
 UNIFIED = "---unified"
+PROCS = "---procs"
+# Per GPU process: "p <pid> <seconds running> <user> <command>", and "g <pid>
+# <container id>" when it runs in Docker. Then per such container, where the
+# login may use Docker: "c <id> /<name>" and "l <id> <label> <json value>" for
+# labels named owner or ending in .owner, because a container's processes
+# usually all belong to root.
+PROCS_CMD = (
+    'for p in $(printf "%s\\n" "$apps" | awk -F", *" \'NF==3 {print $3}\' | sort -u); do '
+    "ps -o pid=,etimes=,user:32=,comm= -p $p | sed 's/^ */p /'; "
+    "sed -n 's/.*docker[-\\/]\\([0-9a-f]\\{64\\}\\).*/\\1/p' /proc/$p/cgroup 2>/dev/null "
+    '| head -n 1 | sed "s/^/g $p /"; done > "$procs"; cat "$procs"; '
+    "awk '$1==\"g\" {print $3}' \"$procs\" | sort -u | xargs -r timeout 5 docker inspect -f "
+    "'{{$i := .Id}}c {{$i}} {{.Name}}{{range $k, $v := .Config.Labels}}{{println}}"
+    "l {{$i}} {{$k}} {{json $v}}{{end}}' 2>/dev/null "
+    "| awk '$1==\"c\" || ($1==\"l\" && $3 ~ /(^|[.])owner$/)'; "
+    'rm -f "$procs"'
+)
 PROBE_CMD = (
     "hostname; "
     "nvidia-smi --query-gpu=index,name,memory.used,memory.total,utilization.gpu,"
@@ -45,8 +62,27 @@ PROBE_CMD = (
     # memory.total as [N/A]; their memory is the host's RAM, and what is in
     # use is the sum over the GPU's processes.
     f"echo {UNIFIED}; awk '/^MemTotal:/ {{print int($2 / 1024)}}' /proc/meminfo; "
-    "nvidia-smi --query-compute-apps=gpu_uuid,used_memory --format=csv,noheader,nounits"
+    "apps=$(nvidia-smi --query-compute-apps=gpu_uuid,used_memory,pid "
+    '--format=csv,noheader,nounits); [ -z "$apps" ] || printf "%s\\n" "$apps"; '
+    f"echo {PROCS}; procs=$(mktemp); {PROCS_CMD}"
 )
+
+
+@dataclass
+class Process:
+    """One process holding GPU memory."""
+
+    pid: int
+    # Login name; empty when the process is not visible to us.
+    user: str
+    command: str
+    # Seconds since the process started; None when it is not visible to us.
+    seconds: Optional[int]
+    # MiB on this GPU; None where nvidia-smi does not report it.
+    used_mib: Optional[int]
+    # Docker container id or name, and its owner label; empty when unknown.
+    container: str = ""
+    owner: str = ""
 
 
 @dataclass
@@ -67,6 +103,8 @@ class Gpu:
     # cores active); None where DCGM is unavailable. Only the live view fills them.
     sm_active_pct: Optional[float] = None
     tensor_active_pct: Optional[float] = None
+    # Processes on this GPU, largest memory first.
+    processes: list[Process] = field(default_factory=list)
 
 
 @dataclass
@@ -185,7 +223,7 @@ def unified_memory(lines: list[str]) -> tuple[int, dict[str, int]]:
 
     Args:
         lines: The lines after ``UNIFIED``: host RAM in MiB, then one
-            ``gpu_uuid, used_memory`` row per GPU process.
+            ``gpu_uuid, used_memory, pid`` row per GPU process.
 
     Returns:
         Host RAM in MiB, and the MiB in use per GPU UUID (processes whose
@@ -193,9 +231,57 @@ def unified_memory(lines: list[str]) -> tuple[int, dict[str, int]]:
     """
     used: dict[str, int] = {}
     for row in lines[1:]:
-        uuid, mib = (cell.strip() for cell in row.split(","))
+        uuid, mib, _ = (cell.strip() for cell in row.split(","))
         used[uuid] = used.get(uuid, 0) + (0 if mib.startswith("[") else int(mib))
     return int(lines[0]), used
+
+
+def gpu_processes(apps: list[str], details: list[str]) -> dict[str, list[Process]]:
+    """Combine nvidia-smi's process rows with what ``PROCS_CMD`` found out.
+
+    Args:
+        apps: ``gpu_uuid, used_memory, pid`` rows.
+        details: The ``p``, ``g``, ``c`` and ``l`` lines of ``PROCS_CMD``.
+
+    Returns:
+        The processes per GPU UUID, largest memory first.
+    """
+    seen: dict[str, tuple[int, str, str]] = {}
+    container: dict[str, str] = {}
+    names: dict[str, str] = {}
+    owners: dict[str, str] = {}
+    for line in details:
+        kind, _, rest = line.partition(" ")
+        if kind == "p":
+            pid, seconds, user, command = (rest.split(None, 3) + [""])[:4]
+            seen[pid] = (int(seconds), user, command)
+        elif kind == "g":
+            pid, container[pid] = rest.split()
+        elif kind == "c":
+            cid, name = rest.split()
+            names[cid] = name.lstrip("/")
+        elif kind == "l":
+            cid, _, value = rest.split(None, 2)
+            owners[cid] = json.loads(value)
+    result: dict[str, list[Process]] = {}
+    for row in apps:
+        uuid, mib, pid = (cell.strip() for cell in row.split(","))
+        seconds, user, command = seen.get(pid, (None, "", ""))
+        cid = container.get(pid, "")
+        result.setdefault(uuid, []).append(
+            Process(
+                pid=int(pid),
+                user=user,
+                command=command,
+                seconds=seconds,
+                used_mib=None if mib.startswith("[") else int(mib),
+                container=names.get(cid, cid[:12]),
+                owner=owners.get(cid, ""),
+            )
+        )
+    for processes in result.values():
+        processes.sort(key=lambda process: -(process.used_mib or 0))
+    return result
 
 
 def parse_probe(alias: str, lines: list[str], max_used_mib: int, max_util: int) -> Host:
@@ -204,8 +290,9 @@ def parse_probe(alias: str, lines: list[str], max_used_mib: int, max_util: int) 
     Args:
         alias: SSH alias the output came from, or ``local``.
         lines: Output lines: hostname, one CSV row per GPU, ``---``, the
-            indices of claimed GPUs, then ``UNIFIED`` and its section (see
-            ``unified_memory``).
+            indices of claimed GPUs, ``UNIFIED`` and its section (see
+            ``unified_memory``), then ``PROCS`` and its section (see
+            ``gpu_processes``).
         max_used_mib: A spare GPU has at most this much memory in use.
         max_util: A spare GPU has at most this utilization percentage.
 
@@ -223,7 +310,10 @@ def parse_probe(alias: str, lines: list[str], max_used_mib: int, max_util: int) 
     failed = [row for row in rows if row.count(",") != 7]
     if failed:
         return Host(alias, hostname=lines[0], error=f"nvidia-smi: {failed[0]}")
-    host_mib, app_mib = unified_memory(lines[unified_at + 1 :])
+    procs_at = lines.index(PROCS)
+    unified = lines[unified_at + 1 : procs_at]
+    host_mib, app_mib = unified_memory(unified)
+    processes = gpu_processes(unified[1:], lines[procs_at + 1 :])
     host = Host(alias, hostname=lines[0])
     for row in rows:
         index, name, used, total, util, power, limit, uuid = (
@@ -245,6 +335,7 @@ def parse_probe(alias: str, lines: list[str], max_used_mib: int, max_util: int) 
                 ),
                 power_w=watts(power),
                 power_limit_w=watts(limit),
+                processes=processes.get(uuid, []),
             )
         )
     return host
