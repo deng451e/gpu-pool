@@ -42,9 +42,15 @@
   .host-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
   .host-name { font-weight: 600; font-size: 15px; }
   /* A group from the Servers panel: its hosts sit together on a blue ground. */
-  .region { background: color-mix(in srgb, var(--heat) 13%, var(--bg)); border: 1px solid color-mix(in srgb, var(--heat) 45%, var(--line)); border-radius: 10px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .region { --tint: var(--heat); background: color-mix(in srgb, var(--tint) 13%, var(--bg)); border: 1px solid color-mix(in srgb, var(--tint) 45%, var(--line)); border-radius: 10px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .tint-pick { position: relative; align-self: center; }
+  .tint-btn { width: 16px; height: 16px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--tint) 60%, var(--fg)); background: var(--tint); padding: 0; cursor: pointer; display: block; }
+  .tint-btn:focus-visible, .tint-sw:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+  .tint-menu { position: absolute; top: 22px; left: 0; z-index: 5; display: flex; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgb(0 0 0 / .45); }
+  .tint-sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer; }
+  .tint-sw[aria-pressed="true"] { border-color: var(--fg); }
   .region-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-  .region-name { color: var(--heat); font-size: 12.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  .region-name { color: var(--tint); font-size: 12.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
   .meta { color: var(--muted); font-size: 12.5px; }
   .meta b { color: var(--fg); font-weight: 600; }
   .err { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
@@ -638,7 +644,66 @@
     if (host.gpus && host.gpus.length && host.gpus.length <= COMPACT_GPUS) node.classList.add('compact');
     return node;
   };
-  const grouped = (hosts, plain, bodyCls) => {
+  // Background colors a group can take; keep in step with GROUP_COLORS in
+  // pool_serve.py. Each is a mid-tone that reads on the dark page.
+  const GROUP_COLORS = {
+    blue: '#6ea3ff', teal: '#3cc4c0', green: '#4cc27f', yellow: '#e2c94a', orange: '#f0954a',
+    red: '#ef6b5b', pink: '#ee7bbf', purple: '#a98bff', gray: '#9aa5a0',
+  };
+  let groupColors = {}, openTint = null;
+  const tintPicker = (name) => {
+    const current = groupColors[name] || 'blue';
+    const wrap = el('div', 'tint-pick'), btn = el('button', 'tint-btn');
+    btn.type = 'button';
+    btn.title = `Color of ${name}: ${current}`;
+    btn.setAttribute('aria-label', `Change color of ${name}`);
+    btn.setAttribute('aria-expanded', String(openTint === name));
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openTint = openTint === name ? null : name;
+      if (lastState) draw(lastState);
+    });
+    wrap.append(btn);
+    if (openTint === name) {
+      const menu = el('div', 'tint-menu');
+      menu.setAttribute('role', 'group');
+      menu.setAttribute('aria-label', `Colors for ${name}`);
+      for (const [color, hex] of Object.entries(GROUP_COLORS)) {
+        const sw = el('button', 'tint-sw');
+        sw.type = 'button';
+        sw.style.background = hex;
+        sw.title = color;
+        sw.setAttribute('aria-label', color);
+        sw.setAttribute('aria-pressed', String(color === current));
+        sw.addEventListener('click', async (event) => {
+          event.stopPropagation();
+          openTint = null;
+          const before = groupColors;
+          groupColors = { ...groupColors, [name]: color };
+          if (color === 'blue') delete groupColors[name];
+          // The last poll still holds the old colors; draw from the new ones.
+          if (lastState) { lastState.group_colors = groupColors; draw(lastState); }
+          try {
+            const reply = await fetch('/api/group-color', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ group: name, color }),
+            });
+            if (!reply.ok) throw new Error((await reply.json()).error || reply.status);
+          } catch (error) {
+            groupColors = before;
+            if (lastState) { lastState.group_colors = before; draw(lastState); }
+            alert('Could not save the color: ' + error.message);
+          }
+        });
+        menu.append(sw);
+      }
+      wrap.append(menu);
+    }
+    return wrap;
+  };
+  document.addEventListener('click', () => { if (openTint !== null) { openTint = null; if (lastState) draw(lastState); } });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && openTint !== null) { openTint = null; if (lastState) draw(lastState); } });
+  const grouped = (hosts, plain, bodyCls, picker = false) => {
     const render = block(plain);
     const out = hosts.filter((host) => !host.group).map(render);
     for (const name of [...new Set(hosts.map((host) => host.group).filter(Boolean))]) {
@@ -646,6 +711,8 @@
       const gpus = members.flatMap((host) => host.gpus || []);
       const region = el('section', 'region'), head = el('div', 'region-head');
       region.setAttribute('aria-label', name);
+      region.style.setProperty('--tint', GROUP_COLORS[groupColors[name]] || GROUP_COLORS.blue);
+      if (picker) head.append(tintPicker(name));
       head.append(el('span', 'region-name', name), el('span', 'meta', `${members.length} server${members.length === 1 ? '' : 's'}` +
         (gpus.length ? ` · ${gpus.filter((gpu) => gpu.spare).length} of ${gpus.length} GPUs spare` : '')));
       const body = el('div', bodyCls);
@@ -667,6 +734,7 @@
     set('t-full', disks.filter((disk) => disk.used_pct >= DISK_FULL_PCT).length);
     set('t-fs', 'of ' + disks.length);
     lastState = state;
+    if (state.group_colors) groupColors = state.group_colors;
     if (!state.hosts.length) {
       const note = el('div', 'empty-note', 'No servers are tracked. Open Servers to choose some.');
       document.getElementById('ov-hosts').replaceChildren(note);
@@ -675,11 +743,11 @@
       document.getElementById('heat').replaceChildren();
       document.getElementById('hosts').replaceChildren(note.cloneNode(true));
     } else if (view === 'overview') {
-      document.getElementById('ov-hosts').replaceChildren(...grouped(state.hosts, overviewBlock, 'hosts'));
+      document.getElementById('ov-hosts').replaceChildren(...grouped(state.hosts, overviewBlock, 'hosts', true));
       document.getElementById('ov-cpu').replaceChildren(...grouped(state.hosts, cpuSection, 'hosts'));
       document.getElementById('ov-storage').replaceChildren(...grouped(state.hosts, storageSection, 'hosts'));
     } else {
-      document.getElementById('heat').replaceChildren(...grouped(state.hosts, heatRow, 'heat-rows'));
+      document.getElementById('heat').replaceChildren(...grouped(state.hosts, heatRow, 'heat-rows', true));
       document.getElementById('hosts').replaceChildren(...grouped(state.hosts, hostBlock, 'hosts'));
     }
     document.getElementById('status').className = 'status ok';

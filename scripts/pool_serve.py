@@ -55,6 +55,10 @@ SETTINGS_FILE = STATE_DIR / "settings.json"
 # Named regions on the page, from the Servers panel: {"alias": "group name"}.
 GROUPS_FILE = STATE_DIR / "groups.json"
 MAX_GROUP_NAME = 40
+# Background color per group name, picked on the page: {"group name": color}.
+GROUP_COLORS_FILE = STATE_DIR / "group_colors.json"
+# Must match GROUP_COLORS in pool_live.html; "blue" is the default.
+GROUP_COLORS = ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "gray")
 DEFAULT_INTERVAL = 1.0
 # Update periods the page may set. Below 1 s the remote probe (nvidia-smi alone
 # can take a second) cannot keep up; above 10 min the page would look dead.
@@ -202,6 +206,26 @@ def load_groups() -> dict[str, str]:
     if not GROUPS_FILE.exists():
         return {}
     return json.loads(GROUPS_FILE.read_text())
+
+
+def load_group_colors() -> dict[str, str]:
+    """Read the saved group colors.
+
+    Returns:
+        Color name per group name; groups without one are drawn blue. Empty
+        when nothing has been saved or the file is unreadable.
+    """
+    try:
+        colors = json.loads(GROUP_COLORS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(colors, dict):
+        return {}
+    return {
+        str(name): color
+        for name, color in colors.items()
+        if color in GROUP_COLORS
+    }
 
 
 def parse_groups(raw: object) -> dict[str, str]:
@@ -434,6 +458,7 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
         ``POST /api/track`` and ``POST /api/interval``.
     """
     groups = load_groups()
+    group_colors = load_group_colors()
     allowed = {f"127.0.0.1:{port}", f"localhost:{port}", f"{host}:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -447,6 +472,7 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
             elif url.path == "/api/state" and self.trusted():
                 _, aliases = tracker.current()
                 state = snapshot(tracker.reports, aliases, tracker.period(), groups)
+                state["group_colors"] = group_colors
                 self.reply_json(200, state)
             elif url.path == "/api/hosts" and self.trusted():
                 config = parse_qs(url.query).get("config", [None])[0]
@@ -460,7 +486,8 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
         def do_POST(self) -> None:
             """Apply and save a change from the page: hosts and groups, or period."""
             path = urlsplit(self.path).path
-            if path not in {"/api/track", "/api/interval"} or not self.trusted():
+            known_paths = {"/api/track", "/api/interval", "/api/group-color"}
+            if path not in known_paths or not self.trusted():
                 self.send_error(404)
                 return
             # Requiring JSON makes a cross-site form unable to post here.
@@ -473,6 +500,9 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
                 return
             if path == "/api/interval":
                 self.set_interval(self.rfile.read(length))
+                return
+            if path == "/api/group-color":
+                self.set_group_color(self.rfile.read(length))
                 return
             try:
                 body = json.loads(self.rfile.read(length))
@@ -505,6 +535,34 @@ def make_handler(tracker: Tracker, host: str, port: int) -> type:
             groups.update({a: n for a, n in chosen.items() if a in known})
             GROUPS_FILE.write_text(json.dumps(groups, indent=2) + "\n")
             self.reply_json(200, hosts_document(tracker, None))
+
+        def set_group_color(self, raw: bytes) -> None:
+            """Apply and save one group's background color.
+
+            Args:
+                raw: Request body, ``{"group": name, "color": color}``; the
+                    color ``blue`` (the default) clears the saved choice.
+            """
+            try:
+                body = json.loads(raw)
+                name, color = str(body["group"]).strip(), str(body["color"])
+            except (ValueError, KeyError, TypeError):
+                self.reply_json(400, {"error": "expected {group, color}"})
+                return
+            if not name or len(name) > MAX_GROUP_NAME:
+                self.reply_json(400, {"error": "group name is 1 to 40 characters"})
+                return
+            if color not in GROUP_COLORS:
+                message = f"color must be one of {', '.join(GROUP_COLORS)}"
+                self.reply_json(400, {"error": message})
+                return
+            if color == "blue":
+                group_colors.pop(name, None)
+            else:
+                group_colors[name] = color
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            GROUP_COLORS_FILE.write_text(json.dumps(group_colors, indent=2) + "\n")
+            self.reply_json(200, {"group_colors": group_colors})
 
         def set_interval(self, raw: bytes) -> None:
             """Apply and save a new update period.

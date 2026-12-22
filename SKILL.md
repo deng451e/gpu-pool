@@ -156,7 +156,9 @@ no authentication: keep it on localhost and reach it from another machine throug
 - **Groups**: each server in the **Servers** dialog has a group field. Servers with the
   same group name are drawn together in a shaded region, with a count of their spare GPUs,
   in every section of both tabs; ungrouped servers come first. Groups are saved in
-  `~/.gpu-pool/groups.json` (`{"alias": "group"}`). Servers with 4 or fewer GPUs share a
+  `~/.gpu-pool/groups.json` (`{"alias": "group"}`). The dot before a group's name picks its
+  background color (blue, teal, green, yellow, orange, red, pink, purple or gray), saved in
+  `~/.gpu-pool/group_colors.json` (`{"group": "color"}`). Servers with 4 or fewer GPUs share a
   row, two to a row, on wide screens.
 - **Update period**: the header's **Update every** picker (1 s to 1 min) sets how often every
   host reports; changing it reconnects each host's stream. The choice is saved in
